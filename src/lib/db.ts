@@ -33,6 +33,18 @@ async function migrateMetricKeys(): Promise<void> {
        OR (LOWER(display_name) LIKE '%cholesterol%hdl%' AND LOWER(display_name) NOT LIKE '%non%')
   `;
 
+  // LDL/HDL ratio rows stored as hdl_cholesterol or cholesterol_hdl_ratio
+  // (the hdl pattern used to run before the ldl/hdl ratio pattern)
+  await sql`
+    UPDATE health_metrics
+    SET metric_key = 'ldl_hdl_ratio', category = 'lipid'
+    WHERE (LOWER(display_name) LIKE '%ldl%hdl%' OR LOWER(display_name) LIKE '%hdl%ldl%')
+      AND LOWER(display_name) LIKE '%ratio%'
+      AND LOWER(display_name) NOT LIKE '%vldl%'
+      AND LOWER(display_name) NOT LIKE '%non%'
+      AND metric_key <> 'ldl_hdl_ratio'
+  `;
+
   // HDL Cholesterol rows stored under a wrong key (standalone HDL)
   await sql`
     UPDATE health_metrics

@@ -204,13 +204,14 @@ export function normalizeMetricKey(rawName: string): string {
     [/trig.*hdl.*ratio|triglyceride.*hdl.*ratio/i, 'trig_hdl_ratio'], // before triglycerides
     [/triglyceride/i, 'triglycerides'],
     [/total.*cholesterol|cholesterol.*total/i, 'total_cholesterol'],
+    // LDL/HDL ratio must come before cholesterol_hdl_ratio and hdl_cholesterol, otherwise
+    // "LDL/HDL Ratio" or "LDL Cholesterol / HDL Ratio" gets stored as HDL itself.
+    [/(?<!v)ldl.*hdl.*ratio|hdl.*(?<!v)ldl.*ratio/i, 'ldl_hdl_ratio'],
     [/cholesterol.*hdl.*ratio|hdl.*cholesterol.*ratio/i, 'cholesterol_hdl_ratio'],  // before hdl
     [/non[-_\s.]?hdl/i, 'non_hdl_cholesterol'],                                     // before hdl
     [/\bhdl\b|hdl.*cholesterol|cholesterol.*hdl/i, 'hdl_cholesterol'],
     [/vldl/i, 'vldl_cholesterol'],                                                   // before ldl
     [/non[-_\s.]?ldl/i, 'non_ldl_cholesterol'],                                     // before ldl
-    // Include "/" as a valid separator (e.g. "LDL/HDL Ratio")
-    [/ldl[-_\s./]?hdl.*ratio|hdl[-_\s./]?ldl.*ratio/i, 'ldl_hdl_ratio'],           // before ldl/hdl
     [/\bldl\b|(?<!v)ldl.*cholesterol|cholesterol.*(?<!v)ldl/i, 'ldl_cholesterol'],
     [/apo.*b.*a1|apo.*a1.*b|apo.*ratio/i, 'apo_b_a1_ratio'],  // before apo_b
     [/apo.*b(?!\/)/i, 'apo_b'],
