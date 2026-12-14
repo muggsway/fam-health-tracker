@@ -17,6 +17,27 @@ function getSql() {
 
 // ─── Schema ────────────────────────────────────────────────────────────────
 
+// One-off data corrections for values the PDF reader missed. Idempotent.
+async function fixKnownReportData(): Promise<void> {
+  const sql = getSql();
+  // Anju, Dec 2026 report: "HDL CHOLESTEROL - DIRECT" = 47 mg/dL (40-60) was not extracted.
+  await sql`
+    INSERT INTO health_metrics
+      (id, report_id, metric_key, display_name, value, unit,
+       ref_range_low, ref_range_high, ref_range_text, status, category, method, notes, advice)
+    SELECT ${'fix-hdl-' + 'anju-2026-12'}, r.id, 'hdl_cholesterol', 'HDL Cholesterol', 47, 'mg/dL',
+           40, 60, '40-60 mg/dL', 'normal', 'lipid', 'Photometry (Direct)', NULL, NULL
+    FROM health_reports r
+    WHERE r.profile_id = 'anju' AND r.report_date LIKE '2026-12%'
+      AND EXISTS (SELECT 1 FROM health_metrics m WHERE m.report_id = r.id
+                  AND m.metric_key = 'non_hdl_cholesterol' AND m.value = 87)
+      AND NOT EXISTS (SELECT 1 FROM health_metrics m WHERE m.report_id = r.id
+                      AND m.metric_key = 'hdl_cholesterol' AND m.value IS NOT NULL)
+    LIMIT 1
+    ON CONFLICT(id) DO NOTHING
+  `;
+}
+
 async function migrateMetricKeys(): Promise<void> {
   const sql = getSql();
 
@@ -261,6 +282,7 @@ async function initSchema(): Promise<void> {
   await sql`CREATE INDEX IF NOT EXISTS idx_weight_profile ON weight_history(profile_id)`;
 
   await migrateMetricKeys();
+  await fixKnownReportData();
 }
 
 let _initPromise: Promise<void> | null = null;
@@ -371,6 +393,9 @@ export async function createMetrics(metrics: HealthMetric[]): Promise<void> {
   }
 }
 
+// Redundant ratios some labs print (derivable from LDL and HDL) — kept in the DB, not shown.
+const HIDDEN_METRIC_KEYS = new Set(['ldl_hdl_ratio', 'hdl_ldl_ratio']);
+
 export async function getMetricsByProfile(profileId: string): Promise<MetricsByCategory> {
   const sql = getSql();
 
@@ -417,6 +442,7 @@ export async function getMetricsByProfile(profileId: string): Promise<MetricsByC
   const byKey = new Map<string, MetricWithHistory>();
 
   for (const row of rows) {
+    if (HIDDEN_METRIC_KEYS.has(row.metric_key)) continue;
     if (!byKey.has(row.metric_key)) {
       byKey.set(row.metric_key, {
         metric_key: row.metric_key,
@@ -443,54 +469,6 @@ export async function getMetricsByProfile(profileId: string): Promise<MetricsByC
       method: row.method,
       advice: row.advice,
     });
-  }
-
-  // Fill missing HDL from Total − Non-HDL (Non-HDL is defined as exactly that), for report
-  // dates where the lab printed both but HDL itself wasn't captured.
-  {
-    const tc = byKey.get('total_cholesterol');
-    const nonHdl = byKey.get('non_hdl_cholesterol');
-    if (tc && nonHdl) {
-      const hdl = byKey.get('hdl_cholesterol');
-      const haveHdl = new Set((hdl?.dataPoints ?? []).filter(p => p.value != null).map(p => p.report_date));
-      const nonHdlByDate = new Map(nonHdl.dataPoints.map(p => [p.report_date, p.value]));
-      const template = [...(hdl?.dataPoints ?? [])].reverse().find(p => p.ref_range_low != null || p.ref_range_text);
-      const derived = tc.dataPoints
-        .filter(p => p.value != null && nonHdlByDate.get(p.report_date) != null && !haveHdl.has(p.report_date))
-        .map(p => {
-          const value = Math.round(((p.value as number) - (nonHdlByDate.get(p.report_date) as number)) * 10) / 10;
-          const low = template?.ref_range_low ?? null;
-          const high = template?.ref_range_high ?? null;
-          return {
-            report_date: p.report_date,
-            report_id: p.report_id,
-            lab_name: p.lab_name,
-            value,
-            unit: 'mg/dL',
-            ref_range_low: low,
-            ref_range_high: high,
-            ref_range_text: template?.ref_range_text ?? null,
-            status: (low != null && value < low ? 'low' : high != null && value > high ? 'high' : low != null || high != null ? 'normal' : null) as 'low' | 'high' | 'normal' | null,
-            method: 'Calculated (Total − Non-HDL)',
-            advice: null,
-          };
-        });
-      if (derived.length > 0) {
-        const entry: MetricWithHistory = hdl ?? {
-          metric_key: 'hdl_cholesterol',
-          display_name: 'HDL Cholesterol',
-          category: 'lipid',
-          unit: null,
-          dataPoints: [],
-          latest: null,
-          previous: null,
-          methodChanged: false,
-        };
-        entry.dataPoints = [...entry.dataPoints.filter(p => p.value != null || !derived.some(d => d.report_date === p.report_date)), ...derived]
-          .sort((a, b) => a.report_date.localeCompare(b.report_date));
-        byKey.set('hdl_cholesterol', entry);
-      }
-    }
   }
 
   // Compute latest, previous, methodChanged, unit
