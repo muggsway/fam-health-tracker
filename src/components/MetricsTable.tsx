@@ -1,6 +1,7 @@
 'use client';
 
-import type { MetricsByCategory, MetricWithHistory, MetricDataPoint } from '@/types';
+import { buildTrigHdlPoints } from '@/lib/trig-hdl';
+import type { MetricsByCategory, MetricWithHistory } from '@/types';
 import type { MetricMetadataRow } from '@/lib/db';
 import { CATEGORY_LABELS, CATEGORY_ORDER, METRIC_DESCRIPTIONS, METRIC_ANALYSIS, METRIC_REF_OVERRIDES, LOWER_IS_BETTER_METRICS } from '@/lib/metrics-config';
 import MethodWarningBadge from './MethodWarningBadge';
@@ -57,31 +58,14 @@ function computeStatus(value: number | null, refLow: number | null, refHigh: num
 
 function buildTrigHdlRatioRow(metricsByCategory: MetricsByCategory): MetricWithHistory | null {
   const lipids = metricsByCategory['lipid'] ?? [];
+  const labMetric = lipids.find(m => m.metric_key === 'trig_hdl_ratio');
   const trigMetric = lipids.find(m => m.metric_key === 'triglycerides');
   const hdlMetric = lipids.find(m => m.metric_key === 'hdl_cholesterol');
-  if (!trigMetric || !hdlMetric) return null;
-
-  const hdlByDate = new Map(hdlMetric.dataPoints.map(d => [d.report_date, d.value]));
-  const dataPoints: MetricDataPoint[] = trigMetric.dataPoints
-    .filter(d => d.value != null && hdlByDate.get(d.report_date) != null)
-    .map(d => {
-      const ratio = Math.round(((d.value as number) / (hdlByDate.get(d.report_date) as number)) * 100) / 100;
-      return {
-        report_date: d.report_date,
-        report_id: d.report_id,
-        lab_name: d.lab_name,
-        value: ratio,
-        unit: null,
-        ref_range_low: null,
-        ref_range_high: 2,
-        ref_range_text: '<2',
-        status: ratio > 2 ? 'high' : 'normal',
-        method: null,
-        advice: ratio > 2
-          ? `Trig/HDL ratio of ${ratio} is above the ideal of <2, indicating insulin resistance and elevated cardiovascular risk.`
-          : null,
-      };
-    });
+  const dataPoints = buildTrigHdlPoints(
+    labMetric?.dataPoints ?? [],
+    trigMetric?.dataPoints ?? [],
+    hdlMetric?.dataPoints ?? []
+  );
 
   if (dataPoints.length === 0) return null;
   const sorted = [...dataPoints].sort((a, b) => a.report_date.localeCompare(b.report_date));
@@ -160,6 +144,7 @@ export default function MetricsTable({ metricsByCategory, metricMetadata = {} }:
         if (cat === 'lipid') {
           const ratioRow = buildTrigHdlRatioRow(metricsByCategory);
           if (ratioRow) {
+            metrics = metrics.filter(m => m.metric_key !== 'trig_hdl_ratio');
             const trigIdx = metrics.findIndex(m => m.metric_key === 'triglycerides');
             metrics = trigIdx >= 0
               ? [...metrics.slice(0, trigIdx + 1), ratioRow, ...metrics.slice(trigIdx + 1)]

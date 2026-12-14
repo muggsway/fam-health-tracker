@@ -33,16 +33,22 @@ async function migrateMetricKeys(): Promise<void> {
        OR (LOWER(display_name) LIKE '%cholesterol%hdl%' AND LOWER(display_name) NOT LIKE '%non%')
   `;
 
-  // LDL/HDL ratio rows stored as hdl_cholesterol or cholesterol_hdl_ratio
-  // (the hdl pattern used to run before the ldl/hdl ratio pattern)
+  // LDL/HDL and HDL/LDL ratio rows stored as hdl_cholesterol, cholesterol_hdl_ratio
+  // or each other's key (the hdl pattern used to run before the ratio patterns).
+  // Whichever of HDL / LDL appears first in the lab's label decides the key.
   await sql`
     UPDATE health_metrics
-    SET metric_key = 'ldl_hdl_ratio', category = 'lipid'
-    WHERE (LOWER(display_name) LIKE '%ldl%hdl%' OR LOWER(display_name) LIKE '%hdl%ldl%')
+    SET metric_key = CASE
+          WHEN POSITION('hdl' IN LOWER(display_name)) < POSITION('ldl' IN REPLACE(LOWER(display_name), 'hdl', 'xxx'))
+            THEN 'hdl_ldl_ratio'
+          ELSE 'ldl_hdl_ratio'
+        END,
+        category = 'lipid'
+    WHERE LOWER(display_name) LIKE '%hdl%'
+      AND REPLACE(LOWER(display_name), 'hdl', 'xxx') LIKE '%ldl%'
       AND LOWER(display_name) LIKE '%ratio%'
       AND LOWER(display_name) NOT LIKE '%vldl%'
       AND LOWER(display_name) NOT LIKE '%non%'
-      AND metric_key <> 'ldl_hdl_ratio'
   `;
 
   // HDL Cholesterol rows stored under a wrong key (standalone HDL)
@@ -437,6 +443,54 @@ export async function getMetricsByProfile(profileId: string): Promise<MetricsByC
       method: row.method,
       advice: row.advice,
     });
+  }
+
+  // Fill missing HDL from Total − Non-HDL (Non-HDL is defined as exactly that), for report
+  // dates where the lab printed both but HDL itself wasn't captured.
+  {
+    const tc = byKey.get('total_cholesterol');
+    const nonHdl = byKey.get('non_hdl_cholesterol');
+    if (tc && nonHdl) {
+      const hdl = byKey.get('hdl_cholesterol');
+      const haveHdl = new Set((hdl?.dataPoints ?? []).filter(p => p.value != null).map(p => p.report_date));
+      const nonHdlByDate = new Map(nonHdl.dataPoints.map(p => [p.report_date, p.value]));
+      const template = [...(hdl?.dataPoints ?? [])].reverse().find(p => p.ref_range_low != null || p.ref_range_text);
+      const derived = tc.dataPoints
+        .filter(p => p.value != null && nonHdlByDate.get(p.report_date) != null && !haveHdl.has(p.report_date))
+        .map(p => {
+          const value = Math.round(((p.value as number) - (nonHdlByDate.get(p.report_date) as number)) * 10) / 10;
+          const low = template?.ref_range_low ?? null;
+          const high = template?.ref_range_high ?? null;
+          return {
+            report_date: p.report_date,
+            report_id: p.report_id,
+            lab_name: p.lab_name,
+            value,
+            unit: 'mg/dL',
+            ref_range_low: low,
+            ref_range_high: high,
+            ref_range_text: template?.ref_range_text ?? null,
+            status: (low != null && value < low ? 'low' : high != null && value > high ? 'high' : low != null || high != null ? 'normal' : null) as 'low' | 'high' | 'normal' | null,
+            method: 'Calculated (Total − Non-HDL)',
+            advice: null,
+          };
+        });
+      if (derived.length > 0) {
+        const entry: MetricWithHistory = hdl ?? {
+          metric_key: 'hdl_cholesterol',
+          display_name: 'HDL Cholesterol',
+          category: 'lipid',
+          unit: null,
+          dataPoints: [],
+          latest: null,
+          previous: null,
+          methodChanged: false,
+        };
+        entry.dataPoints = [...entry.dataPoints.filter(p => p.value != null || !derived.some(d => d.report_date === p.report_date)), ...derived]
+          .sort((a, b) => a.report_date.localeCompare(b.report_date));
+        byKey.set('hdl_cholesterol', entry);
+      }
+    }
   }
 
   // Compute latest, previous, methodChanged, unit

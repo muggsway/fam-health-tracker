@@ -206,7 +206,9 @@ export function normalizeMetricKey(rawName: string): string {
     [/total.*cholesterol|cholesterol.*total/i, 'total_cholesterol'],
     // LDL/HDL ratio must come before cholesterol_hdl_ratio and hdl_cholesterol, otherwise
     // "LDL/HDL Ratio" or "LDL Cholesterol / HDL Ratio" gets stored as HDL itself.
-    [/(?<!v)ldl.*hdl.*ratio|hdl.*(?<!v)ldl.*ratio/i, 'ldl_hdl_ratio'],
+    // HDL/LDL and LDL/HDL are inverses: keep them as separate metrics.
+    [/(?<!non[-_\s.]?)\bhdl\b.*(?<!v)ldl.*ratio/i, 'hdl_ldl_ratio'],
+    [/(?<!v)ldl.*hdl.*ratio/i, 'ldl_hdl_ratio'],
     [/cholesterol.*hdl.*ratio|hdl.*cholesterol.*ratio/i, 'cholesterol_hdl_ratio'],  // before hdl
     [/non[-_\s.]?hdl/i, 'non_hdl_cholesterol'],                                     // before hdl
     [/\bhdl\b|hdl.*cholesterol|cholesterol.*hdl/i, 'hdl_cholesterol'],
